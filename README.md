@@ -29,6 +29,16 @@ docker compose exec -T backend python -m scripts.seed_demo
 
 用 `GET /cage-divider-stock` 查看样例库存，`GET /clean-load-references/hook` 看挂钩栏型参考。 `POST /divider-candidates` 后依序在 `/divider-candidates/{code}/wipe-slips`、`/bench-loads`、`/distribution-screen`、`/reuse-release` 写证据、分析与提交审批；轮询 `GET /jobs/{id}` 并查看 `GET /divider-candidates/{code}`。
 
+签牌后为夹件预约一次拆检（第 7 天或第 14 天）：用 `POST /reuse-tags/{code}/clip-patrols` 追加同栏型旧牌的夹件巡查（`patrol_seq`、`observed_on`、`clip_loose`，只追加、允许补录晚到记录），再用 `POST /reuse-tags/{code}/clip-service` 取预约。接口按同栏型旧牌估计头七天松夹比例并带回拆检日期与比例范围；该接口幂等，重试只回读已存预约、绝不改换日期。`GET /reuse-tags/{code}/clip-service` 与 `GET /reuse-tags/{code}/clip-patrols` 供查看。
+
+### 夹件拆检口径
+
+- 以同栏型旧牌的巡查记录估计**头七天松夹比例**，并给 Wilson 95% 置信区间作为“比例范围”；当前牌自身的记录不进参考集。
+- 末次查紧到首次查松只算一个区间；一直紧的牌右归并，只进分母、不计松夹；第 7 天当天首次查松算入头七天。
+- 置信下界仍过半 → 选**第 7 天**（避免松夹多挂一周）；置信上界仍不过半 → 选**第 14 天**（避免早拆磨损尚紧卡口）；区间跨过半数属拿不准，按点估计倾向选场并在 `decision_reason` 写明理由；无同栏型历史时默认第 14 天并注明。
+- 拆检日 = 签牌日 + 7 或 + 14 天，存于 `clip_service_appointments`，每牌一行。晚到的巡查记录只作新牌参考，**旧约照办**、不重算。
+
+
 | 部件 | 作用 |
 |---|---|
 | Python 3.12 / FastAPI | 物资、持有、点物和审批 |
@@ -63,12 +73,16 @@ docker compose exec -T backend python -m scripts.seed_demo
 │   │   ├── bench_loads.py        保存台架受载及隔件偏移观测
 │   │   ├── load_distribution.py  按笼型参考数据评估负载位移
 │   │   ├── bin_releases.py       核验复用证据和生成入区凭证
+│   │   ├── clip_decision.py      头七天松夹比例与第7/14天拆检的纯决策
+│   │   ├── clip_service.py       夹件巡查追加与幂等拆检预约编排
+│   │   ├── clip_routes.py        夹件巡查和拆检预约接口
 │   │   ├── tasks.py              为 worker 注册本项目的异步任务
 │   │   └── seed.py               准备业务演示数据
 │   ├── migrations/               按编号执行的 PostgreSQL 迁移，覆盖空笼与隔件库存、复用检测和物料放行
 │   │   └── 001_core.sql          创建账号、审计事件和任务队列表
-│   └── scripts/                  演示环境初始化命令
-│       └── seed_demo.py          初始化演示账号并导入业务样例
+│   ├── scripts/                  演示环境初始化命令
+│   │   └── seed_demo.py          初始化演示账号并导入业务样例
+│   └── tests/                    拆检决策纯函数与服务编排的单元测试
 ├── gateway/                      Nginx 网关配置
 │   └── default.conf              转发 HTTP 请求到 API，并限制登录频率
 ├── .env.example                  本地启动所需的环境变量示例
